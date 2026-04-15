@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Clasificador de Plantas</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <main class="page-shell">
+        <section class="app-card">
+            <div class="hero-copy">
+                <span class="badge">Hojas Escaner ITLA</span>
+                <h1>Clasifica imagenes de hojas en segundos</h1>
+                <p>
+                    Sube una foto JPG o pega la URL publica de una imagen para consultar
+                </p>
+            </div>
+
+            <form id="analysis-form" class="upload-form" enctype="multipart/form-data">
+                <div class="mode-switch" role="radiogroup" aria-label="Modo de entrada">
+                    <label class="mode-option">
+                        <input type="radio" name="input_mode" value="file" checked>
+                        <span>Subir archivo</span>
+                    </label>
+                    <label class="mode-option">
+                        <input type="radio" name="input_mode" value="url">
+                        <span>Pegar URL</span>
+                    </label>
+                </div>
+
+                <div id="file-panel" class="input-panel">
+                    <label for="image" class="input-label">Selecciona una imagen JPG</label>
+                    <input id="image" name="image" type="file" accept=".jpg,.jpeg,image/jpeg" required>
+                    <div class="file-meta" id="file-meta">No has seleccionado ningun archivo JPG.</div>
+                </div>
+
+                <div id="url-panel" class="input-panel hidden">
+                    <label for="image_url" class="input-label">Pega la URL de una imagen</label>
+                    <input
+                        id="image_url"
+                        name="image_url"
+                        type="url"
+                        inputmode="url"
+                        placeholder="https://ejemplo.com/imagen.jpg"
+                    >
+                    <div class="file-meta">
+                        La URL debe ser publica y accesible por Azure Custom Vision.
+                    </div>
+                </div>
+
+                <button id="submit-button" type="submit">Analizar</button>
+            </form>
+
+            <div id="status-message" class="status-message" aria-live="polite"></div>
+
+            <section id="result-box" class="result-box hidden" aria-live="polite">
+                <h2>Resultado del analisis</h2>
+                <div class="result-grid">
+                    <article class="result-item">
+                        <span class="result-label">Clasificacion</span>
+                        <strong id="result-tag">-</strong>
+                    </article>
+                    <article class="result-item">
+                        <span class="result-label">Confianza</span>
+                        <strong id="result-probability">-</strong>
+                    </article>
+                </div>
+            </section>
+
+            <section id="error-box" class="message-box error hidden" aria-live="assertive">
+                <h2>No fue posible completar el analisis</h2>
+                <p id="error-text"></p>
+            </section>
+        </section>
+    </main>
+
+    <script>
+        const form = document.getElementById("analysis-form");
+        const modeInputs = document.querySelectorAll('input[name="input_mode"]');
+        const fileInput = document.getElementById("image");
+        const urlInput = document.getElementById("image_url");
+        const filePanel = document.getElementById("file-panel");
+        const urlPanel = document.getElementById("url-panel");
+        const fileMeta = document.getElementById("file-meta");
+        const submitButton = document.getElementById("submit-button");
+        const statusMessage = document.getElementById("status-message");
+        const resultBox = document.getElementById("result-box");
+        const errorBox = document.getElementById("error-box");
+        const errorText = document.getElementById("error-text");
+        const resultTag = document.getElementById("result-tag");
+        const resultProbability = document.getElementById("result-probability");
+
+        function resetMessages() {
+            resultBox.classList.add("hidden");
+            errorBox.classList.add("hidden");
+            errorText.textContent = "";
+        }
+
+        function setLoading(isLoading) {
+            submitButton.disabled = isLoading;
+            submitButton.textContent = isLoading ? "Analizando..." : "Analizar";
+            if (isLoading) {
+                statusMessage.textContent = "Analizando la imagen, espera un momento...";
+            }
+        }
+
+        function showError(message) {
+            errorText.textContent = message;
+            errorBox.classList.remove("hidden");
+        }
+
+        function getCurrentMode() {
+            return document.querySelector('input[name="input_mode"]:checked').value;
+        }
+
+        function updateModeUI() {
+            const mode = getCurrentMode();
+            const isFileMode = mode === "file";
+
+            filePanel.classList.toggle("hidden", !isFileMode);
+            urlPanel.classList.toggle("hidden", isFileMode);
+            fileInput.required = isFileMode;
+            urlInput.required = !isFileMode;
+
+            if (isFileMode) {
+                urlInput.value = "";
+            } else {
+                fileInput.value = "";
+                fileMeta.textContent = "No has seleccionado ningun archivo JPG.";
+            }
+
+            resetMessages();
+            statusMessage.textContent = "";
+        }
+
+        function isValidImageUrl(value) {
+            try {
+                const parsedUrl = new URL(value);
+                return parsedUrl.protocol === "http:" || parsedUrl.protocol === "https:";
+            } catch {
+                return false;
+            }
+        }
+
+        fileInput.addEventListener("change", () => {
+            const [file] = fileInput.files;
+            resetMessages();
+            statusMessage.textContent = "";
+
+            if (!file) {
+                fileMeta.textContent = "No has seleccionado ningun archivo JPG.";
+                return;
+            }
+
+            const fileName = file.name.toLowerCase();
+            const isJpg = fileName.endsWith(".jpg") || fileName.endsWith(".jpeg");
+
+            if (!isJpg) {
+                fileInput.value = "";
+                fileMeta.textContent = "No has seleccionado ningun archivo JPG.";
+                showError("Selecciona una imagen en formato JPG o JPEG.");
+                return;
+            }
+
+            fileMeta.textContent = `Archivo seleccionado: ${file.name}`;
+        });
+
+        modeInputs.forEach((input) => {
+            input.addEventListener("change", updateModeUI);
+        });
+
+        form.addEventListener("submit", async (event) => {
+            event.preventDefault();
+            resetMessages();
+            const mode = getCurrentMode();
+
+            if (mode === "file") {
+                if (!fileInput.files.length) {
+                    showError("Selecciona una imagen JPG antes de continuar.");
+                    return;
+                }
+            } else {
+                if (!urlInput.value.trim()) {
+                    showError("Pega una URL de imagen antes de continuar.");
+                    return;
+                }
+
+                if (!isValidImageUrl(urlInput.value.trim())) {
+                    showError("La URL de la imagen no es valida. Usa una direccion http o https.");
+                    return;
+                }
+            }
+
+            const formData = new FormData(form);
+            setLoading(true);
+
+            try {
+                const response = await fetch("/predict", {
+                    method: "POST",
+                    body: formData
+                });
+
+                const data = await response.json();
+
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || "No se pudo analizar la imagen.");
+                }
+
+                resultTag.textContent = data.tagName;
+                resultProbability.textContent = data.probabilityText;
+                resultBox.classList.remove("hidden");
+                statusMessage.textContent = "Analisis completado correctamente.";
+            } catch (error) {
+                showError(error.message || "Ocurrio un error inesperado.");
+                statusMessage.textContent = "";
+            } finally {
+                setLoading(false);
+            }
+        });
+
+        updateModeUI();
+    </script>
+</body>
+</html>
