@@ -72,7 +72,7 @@ def is_valid_jpg(image_file):
     filename = (image_file.filename or "").lower()
     content_type = (image_file.content_type or "").lower()
     has_valid_extension = any(filename.endswith(ext) for ext in ALLOWED_EXTENSIONS)
-    has_valid_mime_type = content_type in ALLOWED_MIME_TYPES
+    has_valid_mime_type = not content_type or content_type in ALLOWED_MIME_TYPES
     return has_valid_extension and has_valid_mime_type
 
 
@@ -81,11 +81,32 @@ def is_valid_image_url(image_url):
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
+def is_probably_jpeg(image_bytes):
+    if len(image_bytes) < 4:
+        return False
+
+    starts_like_jpeg = image_bytes.startswith(b"\xff\xd8")
+    ends_like_jpeg = image_bytes.endswith(b"\xff\xd9")
+    return starts_like_jpeg and ends_like_jpeg
+
+
 def create_azure_session():
     session = requests.Session()
     session.trust_env = False
     session.proxies.clear()
     return session
+
+
+def extract_azure_error_details(response):
+    if response is None:
+        return "", ""
+
+    try:
+        payload = response.json()
+    except ValueError:
+        return "", response.text.strip()
+
+    return payload.get("code", ""), payload.get("message", "")
 
 
 def send_image_to_azure(image_bytes):
@@ -208,6 +229,20 @@ def predict():
                     400,
                 )
 
+            if not is_probably_jpeg(image_bytes):
+                return (
+                    jsonify(
+                        {
+                            "success": False,
+                            "error": (
+                                "El archivo no contiene una imagen JPG valida o esta dañado. "
+                                "Prueba con otro archivo JPEG real."
+                            ),
+                        }
+                    ),
+                    400,
+                )
+
             prediction_data = send_image_to_azure(image_bytes)
 
         tag_name, probability = get_best_prediction(prediction_data)
@@ -238,7 +273,8 @@ def predict():
         )
     except requests.exceptions.HTTPError as error:
         app.logger.exception("Azure Custom Vision respondio con error HTTP.")
-        details = error.response.text if error.response is not None else ""
+        error_code, error_message = extract_azure_error_details(error.response)
+        details = (error_message or (error.response.text if error.response is not None else "")).strip()
         status_code = error.response.status_code if error.response is not None else 502
 
         if status_code == 401:
@@ -253,6 +289,34 @@ def predict():
                     }
                 ),
                 401,
+            )
+
+        if status_code == 400 and error_code == "BadRequestImageFormat":
+            return (
+                jsonify(
+                    {
+                        "success": False,
+                        "error": (
+                            "Azure no pudo procesar la imagen porque el archivo no es un JPG compatible "
+                            "o esta dañado."
+                        ),
+                    }
+                ),
+                400,
+            )
+
+        if status_code == 400 and error_code == "BadRequestImageUrl":
+            return (
+                jsonify(
+                    {
+                        "success": False,
+                        "error": (
+                            "Azure no pudo descargar la imagen desde esa URL. "
+                            "Asegurate de que sea publica, directa y accesible."
+                        ),
+                    }
+                ),
+                400,
             )
 
         return (
